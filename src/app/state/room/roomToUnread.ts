@@ -1,5 +1,5 @@
 import produce from 'immer';
-import { atom, useSetAtom } from 'jotai';
+import { atom, Getter, useAtomValue, useSetAtom } from 'jotai';
 import {
   IRoomTimelineData,
   MatrixClient,
@@ -26,6 +26,7 @@ import {
   isNotificationEvent,
 } from '../../utils/room';
 import { roomToParentsAtom } from './roomToParents';
+import { archivedRoomsAtom } from './taggedRooms';
 import { useStateEventCallback } from '../../hooks/useStateEventCallback';
 import { useSyncState } from '../../hooks/useSyncState';
 import { useRoomsNotificationPreferencesContext } from '../../hooks/useRoomsNotificationPreferences';
@@ -115,6 +116,11 @@ export const unreadEqual = (u1: Unread, u2: Unread): boolean => {
   return fromEqual;
 };
 
+// Archived (low priority) rooms keep their own unread state, but do not
+// bubble it up to their parent spaces.
+const getUnreadParents = (get: Getter, roomId: string): Set<string> =>
+  get(archivedRoomsAtom).has(roomId) ? new Set() : getAllParents(get(roomToParentsAtom), roomId);
+
 const baseRoomToUnread = atom<RoomToUnread>(new Map());
 export const roomToUnreadAtom = atom<RoomToUnread, [RoomToUnreadAction], undefined>(
   (get) => get(baseRoomToUnread),
@@ -122,11 +128,7 @@ export const roomToUnreadAtom = atom<RoomToUnread, [RoomToUnreadAction], undefin
     if (action.type === 'RESET') {
       const draftRoomToUnread: RoomToUnread = new Map();
       action.unreadInfos.forEach((unreadInfo) => {
-        putUnreadInfo(
-          draftRoomToUnread,
-          getAllParents(get(roomToParentsAtom), unreadInfo.roomId),
-          unreadInfo
-        );
+        putUnreadInfo(draftRoomToUnread, getUnreadParents(get, unreadInfo.roomId), unreadInfo);
       });
       set(baseRoomToUnread, draftRoomToUnread);
       return;
@@ -142,11 +144,7 @@ export const roomToUnreadAtom = atom<RoomToUnread, [RoomToUnreadAction], undefin
       set(
         baseRoomToUnread,
         produce(get(baseRoomToUnread), (draftRoomToUnread) =>
-          putUnreadInfo(
-            draftRoomToUnread,
-            getAllParents(get(roomToParentsAtom), unreadInfo.roomId),
-            unreadInfo
-          )
+          putUnreadInfo(draftRoomToUnread, getUnreadParents(get, unreadInfo.roomId), unreadInfo)
         )
       );
       return;
@@ -155,11 +153,7 @@ export const roomToUnreadAtom = atom<RoomToUnread, [RoomToUnreadAction], undefin
       set(
         baseRoomToUnread,
         produce(get(baseRoomToUnread), (draftRoomToUnread) =>
-          deleteUnreadInfo(
-            draftRoomToUnread,
-            getAllParents(get(roomToParentsAtom), action.roomId),
-            action.roomId
-          )
+          deleteUnreadInfo(draftRoomToUnread, getUnreadParents(get, action.roomId), action.roomId)
         )
       );
     }
@@ -169,6 +163,7 @@ export const roomToUnreadAtom = atom<RoomToUnread, [RoomToUnreadAction], undefin
 export const useBindRoomToUnreadAtom = (mx: MatrixClient, unreadAtom: typeof roomToUnreadAtom) => {
   const setUnreadAtom = useSetAtom(unreadAtom);
   const roomsNotificationPreferences = useRoomsNotificationPreferencesContext();
+  const archivedRooms = useAtomValue(archivedRoomsAtom);
 
   useEffect(() => {
     setUnreadAtom({
@@ -248,7 +243,7 @@ export const useBindRoomToUnreadAtom = (mx: MatrixClient, unreadAtom: typeof roo
       type: 'RESET',
       unreadInfos: getUnreadInfos(mx),
     });
-  }, [mx, setUnreadAtom, roomsNotificationPreferences]);
+  }, [mx, setUnreadAtom, roomsNotificationPreferences, archivedRooms]);
 
   useEffect(() => {
     const handleMembershipChange = (room: Room, membership: string) => {
