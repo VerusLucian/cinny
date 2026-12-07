@@ -72,6 +72,12 @@ self.addEventListener('message', (event: ExtendableMessageEvent) => {
     pendingSessionRequests.delete(id);
     requestResolver?.({ accessToken, baseUrl });
   }
+
+  // A page opened with a hard reload is not controlled, so its media requests would skip this
+  // worker and reach the homeserver without a token.
+  if (type === 'claim') {
+    event.waitUntil(self.clients.claim());
+  }
 });
 
 const MEDIA_PATHS = ['/_matrix/client/v1/media/download', '/_matrix/client/v1/media/thumbnail'];

@@ -32,13 +32,15 @@ export const useSessionRequest = (sessions: Session[], userId?: string) => {
       if (!session) return;
 
       if (type === 'session-request') {
-        getServiceWorker()?.controller?.postMessage({
+        // Answer the worker that asked: after an update or a claim it may not be the controller.
+        const requester =
+          ev.source instanceof ServiceWorker ? ev.source : getServiceWorker()?.controller;
+        requester?.postMessage({
           type: 'session-request',
           id,
           baseUrl: session.baseUrl,
           accessToken: session.accessToken,
         });
-        // sendSessionToSW();
       }
     };
 
