@@ -7,7 +7,7 @@ https://cinny.in
 Please see LICENSE file in root of repository for full details.
 */
 
-import React, { MouseEventHandler, forwardRef, useState } from 'react';
+import React, { MouseEventHandler, forwardRef, useCallback, useState } from 'react';
 import {
   Avatar,
   Box,
@@ -24,10 +24,13 @@ import {
   RectCords,
   Badge,
   Spinner,
+  IconSrc,
 } from 'folds';
 import { useFocusWithin, useHover } from 'react-aria';
 import FocusTrap from 'focus-trap-react';
 import { useAtom, useAtomValue } from 'jotai';
+import { deleteRoomTag, putRoomTag } from 'neurone/lib/api/matrix/client/v3/user';
+import { parseMatrixResp, printMatrixError } from 'neurone/lib/matrix-request';
 import { NavItem, NavItemContent, NavItemOptions, NavLink } from '../../components/nav';
 import { UnreadBadge, UnreadBadgeCenter } from '../../components/unread-badge';
 import { RoomAvatar, RoomIcon } from '../../components/room-avatar';
@@ -52,7 +55,7 @@ import { RoomNotificationModeSwitcher } from '../../components/RoomNotificationS
 import { useRoomCreators } from '../../hooks/useRoomCreators';
 import { getRoomPermissionsAPI, useRoomPermissions } from '../../hooks/useRoomPermissions';
 import { InviteUserPrompt } from '../../components/invite-user-prompt';
-import { JoinRule, StateEvent } from '../../../types/matrix/room';
+import { JoinRule, RoomTag, StateEvent } from '../../../types/matrix/room';
 import { useClient } from '../../hooks/useClient';
 import { mxcToHttp } from '../../../client/mxcToHttp';
 import { TotalNotifications } from '../../state/hooks/roomNotifications';
@@ -66,6 +69,95 @@ import { webRTCSupported } from '../../utils/rtc';
 import { getJoinRoomStateId } from '../../../client/storage/collections';
 import { isCallRoom } from '../../utils/room';
 import { useMarkAsRead } from '../../hooks/useMarkAsRead';
+import { archivedRoomsAtom, favouriteRoomsAtom } from '../../state/room/taggedRooms';
+import { AsyncStatus, useAsyncCallback } from '../../hooks/useAsyncCallback';
+
+type RoomTagMenuItemProps = {
+  roomId: string;
+  tag: RoomTag;
+  active: boolean;
+  /** Tag that cannot coexist with `tag`; removed when `tag` is added. */
+  conflictingTag: RoomTag;
+  conflictingActive: boolean;
+  label: string;
+  activeLabel: string;
+  icon: IconSrc;
+  requestClose: () => void;
+};
+function RoomTagMenuItem({
+  roomId,
+  tag,
+  active,
+  conflictingTag,
+  conflictingActive,
+  label,
+  activeLabel,
+  icon,
+  requestClose,
+}: RoomTagMenuItemProps) {
+  const ct = useClient();
+
+  const [toggleState, toggle] = useAsyncCallback(
+    useCallback(async () => {
+      const { userId } = ct.session;
+      const throwOnError = async (response: Response) => {
+        const [err] = await parseMatrixResp(response);
+        if (err) throw new Error(printMatrixError(err));
+      };
+      if (active) {
+        await throwOnError(
+          await ct.requestAuthJSON(deleteRoomTag({ pathParams: { userId, roomId, tag } }))
+        );
+        return;
+      }
+      await throwOnError(
+        await ct.requestAuthJSON(
+          putRoomTag({ pathParams: { userId, roomId, tag }, body: { order: 0.5 } })
+        )
+      );
+      if (conflictingActive) {
+        await throwOnError(
+          await ct.requestAuthJSON(
+            deleteRoomTag({ pathParams: { userId, roomId, tag: conflictingTag } })
+          )
+        );
+      }
+    }, [ct, roomId, tag, active, conflictingTag, conflictingActive])
+  );
+  const changing = toggleState.status === AsyncStatus.Loading;
+  const failed = toggleState.status === AsyncStatus.Error;
+
+  const handleClick = () => {
+    toggle().then(requestClose, () => {
+      // failure is shown in the menu item
+    });
+  };
+
+  const text = active ? activeLabel : label;
+
+  return (
+    <MenuItem
+      onClick={handleClick}
+      size="300"
+      variant={failed ? 'Critical' : 'Surface'}
+      fill="None"
+      after={
+        changing ? (
+          <Spinner size="100" variant="Secondary" />
+        ) : (
+          <Icon size="100" src={icon} filled={active} />
+        )
+      }
+      radii="300"
+      aria-pressed={active}
+      disabled={changing}
+    >
+      <Text style={{ flexGrow: 1 }} as="span" size="T300" truncate>
+        {failed ? `${text} Failed` : text}
+      </Text>
+    </MenuItem>
+  );
+}
 
 type RoomNavItemMenuProps = {
   roomId: string;
@@ -88,6 +180,8 @@ const RoomNavItemMenu = forwardRef<HTMLDivElement, RoomNavItemMenuProps>(
     const spaceId = useSpaceOptionally();
     const markAsRead = useMarkAsRead(roomId);
     const unreadOrNotification = (notifications && notifications.count > 0) || unread;
+    const favourite = useAtomValue(favouriteRoomsAtom).has(roomId);
+    const archived = useAtomValue(archivedRoomsAtom).has(roomId);
 
     const [invitePrompt, setInvitePrompt] = useState(false);
 
@@ -124,6 +218,28 @@ const RoomNavItemMenu = forwardRef<HTMLDivElement, RoomNavItemMenuProps>(
           />
         )}
         <Box direction="Column" gap="100" style={{ padding: config.space.S100 }}>
+          <RoomTagMenuItem
+            roomId={roomId}
+            tag={RoomTag.Favourite}
+            active={favourite}
+            conflictingTag={RoomTag.LowPriority}
+            conflictingActive={archived}
+            label="Add to Favourites"
+            activeLabel="Remove from Favourites"
+            icon={Icons.Star}
+            requestClose={requestClose}
+          />
+          <RoomTagMenuItem
+            roomId={roomId}
+            tag={RoomTag.LowPriority}
+            active={archived}
+            conflictingTag={RoomTag.Favourite}
+            conflictingActive={favourite}
+            label="Archive"
+            activeLabel="Unarchive"
+            icon={Icons.Inbox}
+            requestClose={requestClose}
+          />
           <MenuItem
             onClick={handleMarkAsRead}
             size="300"

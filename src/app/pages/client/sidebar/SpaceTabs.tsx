@@ -114,6 +114,22 @@ import { GetRoomAvatarCallback, useGetRoomAvatar } from '../../../hooks/storage/
 import { useRoomsUnread } from '../../../state/hooks/unread';
 import { unreadRoomsAtom } from '../../../state/room/roomToUnread';
 import { useMarkMultipleRoomsAsRead } from '../../../hooks/useMarkAsRead';
+import { SpaceMuteMenuItem } from '../../../components/SpaceMuteMenuItem';
+import { archivedRoomsAtom } from '../../../state/room/taggedRooms';
+
+/** Sidebar badge of space rooms; archived (low priority) rooms keep their own badge only. */
+const useSpaceBadge = (childRooms: string[]) => {
+  const archivedRooms = useAtomValue(archivedRoomsAtom);
+  const rooms = useMemo(
+    () => childRooms.filter((roomId) => !archivedRooms.has(roomId)),
+    [childRooms, archivedRooms]
+  );
+  const notifications = useRoomsTotalNotifications(
+    useRoomsNotifications(rooms, roomToNotificationsAtom)
+  );
+  const unreadRooms = useRoomsUnread(rooms, unreadRoomsAtom);
+  return { notifications, unread: notifications.count > 0 || unreadRooms.size > 0 };
+};
 
 type SpaceMenuProps = {
   spaceId: string;
@@ -205,6 +221,7 @@ const SpaceMenu = forwardRef<HTMLDivElement, SpaceMenuProps>(
               </Text>
             </MenuItem>
           )}
+          <SpaceMuteMenuItem spaceId={spaceId} roomIds={childRooms} requestClose={requestClose} />
         </Box>
         <Line variant="Surface" size="300" />
         <Box direction="Column" gap="100" style={{ padding: config.space.S100 }}>
@@ -440,7 +457,7 @@ function SpaceTab({
   const roomsNotifications = useRoomsNotifications(childRooms, roomToNotificationsAtom);
   const notifications = useRoomsTotalNotifications(roomsNotifications);
   const unreadRooms = useRoomsUnread(childRooms, unreadRoomsAtom);
-  const unreadOrNotification = (notifications && notifications.count > 0) || unreadRooms.size > 0;
+  const badge = useSpaceBadge(childRooms);
 
   const spaceName = getName(spaceId) ?? spaceId;
   const avatarMxc = getAvatar(spaceId);
@@ -509,9 +526,12 @@ function SpaceTab({
           </SidebarAvatar>
         )}
       </SidebarItemTooltip>
-      {unreadOrNotification && (
-        <SidebarItemBadge hasCount={notifications.count > 0}>
-          <UnreadBadge highlight={notifications.highlight} count={notifications.count} />
+      {badge.unread && (
+        <SidebarItemBadge hasCount={badge.notifications.count > 0}>
+          <UnreadBadge
+            highlight={badge.notifications.highlight}
+            count={badge.notifications.count}
+          />
         </SidebarItemBadge>
       )}
       {menuAnchor && (
@@ -607,10 +627,7 @@ function ClosedSpaceFolder({
     folder.content,
     useRecursiveChildScopeFactory(ct, roomToParents)
   );
-  const roomsNotifications = useRoomsNotifications(childRooms, roomToNotificationsAtom);
-  const notifications = useRoomsTotalNotifications(roomsNotifications);
-  const unreadRooms = useRoomsUnread(childRooms, unreadRoomsAtom);
-  const unreadOrNotification = (notifications && notifications.count > 0) || unreadRooms.size > 0;
+  const badge = useSpaceBadge(childRooms);
 
   const handlerRef = useRef<HTMLDivElement>(null);
 
@@ -661,9 +678,12 @@ function ClosedSpaceFolder({
           </SidebarFolder>
         )}
       </SidebarItemTooltip>
-      {unreadOrNotification && (
-        <SidebarItemBadge hasCount={notifications.count > 0}>
-          <UnreadBadge highlight={notifications.highlight} count={notifications.count} />
+      {badge.unread && (
+        <SidebarItemBadge hasCount={badge.notifications.count > 0}>
+          <UnreadBadge
+            highlight={badge.notifications.highlight}
+            count={badge.notifications.count}
+          />
         </SidebarItemBadge>
       )}
     </SidebarItem>

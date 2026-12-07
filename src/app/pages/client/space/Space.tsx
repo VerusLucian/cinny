@@ -39,13 +39,7 @@ import FocusTrap from 'focus-trap-react';
 import { postJoin, PostJoinOK } from 'neurone/lib/api/matrix/client/v3/join';
 import { parseMatrixResp, printMatrixError } from 'neurone/lib/matrix-request';
 import { mDirectAtom } from '../../../state/mDirectList';
-import {
-  NavCategory,
-  NavCategoryHeader,
-  NavItem,
-  NavItemContent,
-  NavLink,
-} from '../../../components/nav';
+import { NavCategory, NavItem, NavItemContent, NavLink } from '../../../components/nav';
 import { getSpaceLobbyPath, getSpaceRoomPath, getSpaceSearchPath } from '../../pathUtils';
 import { getMxIdServer } from '../../../utils/matrix';
 import { useSelectedRoom } from '../../../hooks/router/useSelectedRoom';
@@ -55,9 +49,14 @@ import {
 } from '../../../hooks/router/useSelectedSpace';
 import { useSpace } from '../../../hooks/useSpace';
 import { VirtualTile } from '../../../components/virtualizer';
-import { RoomNavCategoryButton, RoomNavItem, ThreadNavItems } from '../../../features/room-nav';
+import {
+  RoomNavEntry,
+  RoomNavItem,
+  RoomNavSectionHeader,
+  ThreadNavItems,
+  pushRoomNavSection,
+} from '../../../features/room-nav';
 import { makeNavCategoryId } from '../../../state/closedNavCategories';
-import { useCategoryHandler } from '../../../hooks/useCategoryHandler';
 import { useNavToActivePathMapper } from '../../../hooks/useNavToActivePathMapper';
 import { useJoinedHierarchyItems, useSpaceJoinedHierarchy } from '../../../hooks/useSpaceHierarchy';
 import { allRoomsAtom } from '../../../state/room-list/roomList';
@@ -68,7 +67,7 @@ import { roomToParentsAtom } from '../../../state/room/roomToParents';
 import { UseStateProvider } from '../../../components/UseStateProvider';
 import { LeaveSpacePrompt } from '../../../components/leave-space-prompt';
 import { copyToClipboard } from '../../../utils/dom';
-import { useClosedNavCategoriesAtom } from '../../../state/hooks/closedNavCategories';
+import { useNavCategories } from '../../../state/hooks/closedNavCategories';
 import { StateEventType } from '../../../../types/matrix/room';
 import { stopPropagation } from '../../../utils/keyboard';
 import { getMatrixToRoom } from '../../../plugins/matrix-to';
@@ -103,6 +102,11 @@ import { unreadRoomsAtom } from '../../../state/room/roomToUnread';
 import { useRoomsUnread } from '../../../state/hooks/unread';
 import { RoomAccessIndicator } from '../../../components/RoomAccessIndicator';
 import { useMarkMultipleRoomsAsRead } from '../../../hooks/useMarkAsRead';
+import { archivedRoomsAtom, favouriteRoomsAtom } from '../../../state/room/taggedRooms';
+import { activitySortedSpacesAtom } from '../../../state/spaceRoomSort';
+import { SpaceMuteMenuItem } from '../../../components/SpaceMuteMenuItem';
+import { useRoomsLatestEvent } from '../../../hooks/useRoomsLatestEvent';
+import { activityTsScope, factoryRoomIdByActivity } from '../../../utils/sort';
 
 type SpaceMenuProps = {
   requestClose: () => void;
@@ -122,6 +126,8 @@ const SpaceMenu = forwardRef<HTMLDivElement, SpaceMenuProps>(({ requestClose }, 
   const openSpaceSettings = useOpenSpaceSettings();
 
   const [invitePrompt, setInvitePrompt] = useState(false);
+  const [activitySortedSpaces, setActivitySortedSpaces] = useAtom(activitySortedSpacesAtom);
+  const sortByActivity = activitySortedSpaces.has(spaceId);
 
   const allChild = useSpaceChildren(
     allRoomsAtom,
@@ -138,6 +144,14 @@ const SpaceMenu = forwardRef<HTMLDivElement, SpaceMenuProps>(({ requestClose }, 
 
   const handleMarkAsRead = () => {
     markAsRead();
+    requestClose();
+  };
+
+  const handleToggleSort = () => {
+    const next = new Set(activitySortedSpaces);
+    if (sortByActivity) next.delete(spaceId);
+    else next.add(spaceId);
+    setActivitySortedSpaces(next);
     requestClose();
   };
 
@@ -178,6 +192,17 @@ const SpaceMenu = forwardRef<HTMLDivElement, SpaceMenuProps>(({ requestClose }, 
         >
           <Text style={{ flexGrow: 1 }} as="span" size="T300" truncate>
             Mark as Read
+          </Text>
+        </MenuItem>
+        <SpaceMuteMenuItem spaceId={spaceId} roomIds={allChild} requestClose={requestClose} />
+        <MenuItem
+          onClick={handleToggleSort}
+          size="300"
+          after={<Icon size="100" src={sortByActivity ? Icons.OrderList : Icons.RecentClock} />}
+          radii="300"
+        >
+          <Text style={{ flexGrow: 1 }} as="span" size="T300" truncate>
+            {sortByActivity ? 'Sort by Space Order' : 'Sort by Activity'}
           </Text>
         </MenuItem>
       </Box>
@@ -412,7 +437,7 @@ export function Space() {
   const lobbySelected = useSpaceLobbySelected(spaceIdOrAlias);
   const searchSelected = useSpaceSearchSelected(spaceIdOrAlias);
 
-  const [closedCategories, setClosedCategories] = useAtom(useClosedNavCategoriesAtom());
+  const { toggled: closedCategories, isClosed, handleCategoryClick } = useNavCategories();
 
   const hierarchy = useSpaceJoinedHierarchy(spaceId);
 
@@ -421,13 +446,30 @@ export function Space() {
     [hierarchy]
   );
 
+  // All rooms of the space including sub-spaces, also those missing from the joined hierarchy.
+  const roomToParents = useAtomValue(roomToParentsAtom);
+  const descendants = useSpaceChildren(
+    allRoomsAtom,
+    spaceId,
+    useRecursiveChildScopeFactory(ct, roomToParents)
+  );
+  const listedRooms = useMemo(
+    () => Array.from(new Set([...rooms, ...descendants])),
+    [rooms, descendants]
+  );
+
+  const favouriteRooms = useAtomValue(favouriteRoomsAtom);
+  const archivedRooms = useAtomValue(archivedRoomsAtom);
+  const sortByActivity = useAtomValue(activitySortedSpacesAtom).has(spaceId);
+
   const getRoomHeroes = useRoomHeroes();
   const getRoomName = useGetRoomName(getRoomHeroes);
   const getRoomAvatar = useGetRoomAvatar(getRoomHeroes);
 
   const roomToJoinRule = useObservableValue(ct.roomToJoinRule);
-  const roomToNotifications = useRoomsNotifications(rooms, roomToNotificationsAtom);
-  const unreadRooms = useRoomsUnread(rooms, unreadRoomsAtom);
+  const roomToNotifications = useRoomsNotifications(listedRooms, roomToNotificationsAtom);
+  const unreadRooms = useRoomsUnread(listedRooms, unreadRoomsAtom);
+  const roomToLatestEvent = useRoomsLatestEvent(listedRooms);
 
   const roomToTimeline = useObservableValue(ct.roomToTimeline);
 
@@ -441,16 +483,126 @@ export function Space() {
     selectedRoomId
   );
 
+  // Favourites on top (like pinned chats), then either the space structure or all rooms
+  // of the space (including sub-spaces) sorted by latest activity: groups first, then
+  // direct messages, separated by a divider. Archived (low priority) rooms go to a
+  // collapsed-by-default section at the bottom.
+  const entries = useMemo(() => {
+    const byActivity = factoryRoomIdByActivity(activityTsScope(ct, roomToLatestEvent));
+    const hasActivity = (roomId: string) =>
+      roomId === selectedRoomId ||
+      getRoomTotalNotifications(roomToNotifications.get(roomId)).count > 0 ||
+      unreadRooms.has(roomId);
+    const moved = (roomId: string) => favouriteRooms.has(roomId) || archivedRooms.has(roomId);
+
+    const list: RoomNavEntry[] = [];
+    const pushSection = (id: string, name: string, roomIds: string[]) => {
+      if (roomIds.length === 0) return;
+      pushRoomNavSection(
+        list,
+        { id, name, roomIds: roomIds.sort(byActivity), closed: isClosed(id) },
+        hasActivity,
+        list.length > 0
+      );
+    };
+
+    const roomIds = descendants.filter((roomId) => !archivedRooms.has(roomId));
+    const archivedIds = descendants.filter((roomId) => archivedRooms.has(roomId));
+    const pushArchived = () => {
+      if (archivedIds.length === 0) return;
+      const id = makeNavCategoryId(spaceId, 'archived');
+      pushRoomNavSection(
+        list,
+        {
+          id,
+          name: `Archived (${archivedIds.length})`,
+          roomIds: archivedIds.sort(byActivity),
+          closed: isClosed(id, true),
+        },
+        (roomId) => roomId === selectedRoomId,
+        list.length > 0
+      );
+    };
+
+    pushSection(
+      makeNavCategoryId(spaceId, 'favourite'),
+      'Favourites',
+      roomIds.filter((roomId) => favouriteRooms.has(roomId))
+    );
+
+    if (sortByActivity) {
+      const otherIds = roomIds.filter((roomId) => !favouriteRooms.has(roomId));
+      pushSection(
+        makeNavCategoryId(spaceId, 'groups'),
+        'Groups',
+        otherIds.filter((roomId) => !mDirects.has(roomId))
+      );
+      pushSection(
+        makeNavCategoryId(spaceId, 'direct'),
+        'Direct Messages',
+        otherIds.filter((roomId) => mDirects.has(roomId))
+      );
+      pushArchived();
+      return list;
+    }
+
+    // A sub-space whose rooms all moved to Favourites or Archived has nothing left to list.
+    const emptiedSpaces = new Set(
+      hierarchy
+        .filter(
+          ({ childItems }) => childItems.length > 0 && childItems.every((c) => moved(c.roomId))
+        )
+        .map(({ spaceItem }) => spaceItem.roomId)
+    );
+    let categoryId: string | undefined;
+    hierarchyItems.forEach(({ roomId }) => {
+      if (spaceRooms.has(roomId)) {
+        if (emptiedSpaces.has(roomId)) {
+          categoryId = undefined;
+          return;
+        }
+        categoryId = makeNavCategoryId(spaceId, roomId);
+        list.push({
+          type: 'category',
+          key: categoryId,
+          id: categoryId,
+          name: roomId === spaceId ? 'Rooms' : getRoomName(roomId) ?? 'Unknown',
+          closed: isClosed(categoryId),
+          divider: false,
+        });
+        return;
+      }
+      if (!categoryId || moved(roomId)) return;
+      list.push({ type: 'room', key: makeNavCategoryId(categoryId, roomId), roomId });
+    });
+    pushArchived();
+    return list;
+  }, [
+    ct,
+    spaceId,
+    spaceRooms,
+    descendants,
+    hierarchy,
+    hierarchyItems,
+    favouriteRooms,
+    archivedRooms,
+    mDirects,
+    sortByActivity,
+    isClosed,
+    getRoomName,
+    roomToNotifications,
+    unreadRooms,
+    roomToLatestEvent,
+    selectedRoomId,
+  ]);
+
   const virtualizer = useVirtualizer({
-    count: hierarchyItems.length,
+    count: entries.length,
     getScrollElement: () => scrollRef.current,
+    getItemKey: (index) => entries[index].key,
     estimateSize: () => 0,
     overscan: 10,
   });
-
-  const handleCategoryClick = useCategoryHandler(setClosedCategories, (categoryId) =>
-    closedCategories.has(categoryId)
-  );
 
   const getToLink = (roomId: string) =>
     getSpaceRoomPath(spaceIdOrAlias, roomToAlias.get(roomId) ?? roomId);
@@ -504,41 +656,29 @@ export function Space() {
             }}
           >
             {virtualizer.getVirtualItems().map((vItem) => {
-              const item = hierarchyItems[vItem.index] ?? {};
-              if (!item) return null;
-              const { roomId } = item;
+              const entry = entries[vItem.index];
+              if (!entry) return null;
 
-              if (spaceRooms.has(roomId)) {
-                const categoryId = makeNavCategoryId(spaceId, roomId);
-
+              if (entry.type === 'category') {
                 return (
-                  <VirtualTile
-                    virtualItem={vItem}
-                    key={vItem.index}
-                    ref={virtualizer.measureElement}
-                  >
-                    <div style={{ paddingTop: vItem.index === 0 ? undefined : config.space.S400 }}>
-                      <NavCategoryHeader>
-                        <RoomNavCategoryButton
-                          data-category-id={categoryId}
-                          onClick={handleCategoryClick}
-                          closed={closedCategories.has(categoryId)}
-                        >
-                          {roomId === spaceId ? 'Rooms' : getRoomName(roomId) ?? 'Unknown'}
-                        </RoomNavCategoryButton>
-                      </NavCategoryHeader>
-                    </div>
+                  <VirtualTile virtualItem={vItem} key={vItem.key} ref={virtualizer.measureElement}>
+                    <RoomNavSectionHeader
+                      entry={entry}
+                      first={vItem.index === 0}
+                      onClick={handleCategoryClick}
+                    />
                   </VirtualTile>
                 );
               }
 
+              const { roomId } = entry;
               const n = roomToNotifications.get(roomId);
               const notifications = n && getRoomTotalNotifications(n, true);
               const threadNotifications = n?.threads;
               const timeline = roomToTimeline.get(roomId);
 
               return (
-                <VirtualTile virtualItem={vItem} key={vItem.index} ref={virtualizer.measureElement}>
+                <VirtualTile virtualItem={vItem} key={vItem.key} ref={virtualizer.measureElement}>
                   <RoomNavItem
                     roomId={roomId}
                     roomName={getRoomName(roomId) ?? 'Unknown'}

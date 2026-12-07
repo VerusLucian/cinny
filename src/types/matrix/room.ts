@@ -106,6 +106,11 @@ export enum RoomType {
   Call = 'org.matrix.msc3417.call',
 }
 
+export enum RoomTag {
+  Favourite = 'm.favourite',
+  LowPriority = 'm.lowpriority',
+}
+
 export enum ThreadId {
   Main = 'main',
 }

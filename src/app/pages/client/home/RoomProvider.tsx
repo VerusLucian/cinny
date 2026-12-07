@@ -9,20 +9,23 @@ Please see LICENSE file in root of repository for full details.
 
 import React, { ReactNode } from 'react';
 import { useParams } from 'react-router-dom';
+import { useAtomValue } from 'jotai';
 import { useSelectedRoom } from '../../../hooks/router/useSelectedRoom';
 import { IsDirectRoomProvider, RoomProvider } from '../../../hooks/useRoom';
 import { JoinBeforeNavigate } from '../../../features/join-before-navigate';
 import { useHomeRooms } from './useHomeRooms';
 import { useSearchParamsViaServers } from '../../../hooks/router/useSearchParamsViaServers';
+import { favouriteRoomsAtom } from '../../../state/room/taggedRooms';
 
 export function HomeRouteRoomProvider({ children }: { children: ReactNode }) {
   const rooms = useHomeRooms();
+  const favouriteRooms = useAtomValue(favouriteRoomsAtom);
 
   const { roomIdOrAlias, eventId } = useParams();
   const viaServers = useSearchParamsViaServers();
   const roomId = useSelectedRoom();
 
-  if (!roomId || !rooms.includes(roomId)) {
+  if (!roomId || (!rooms.includes(roomId) && !favouriteRooms.has(roomId))) {
     return (
       <JoinBeforeNavigate
         roomIdOrAlias={roomIdOrAlias!}

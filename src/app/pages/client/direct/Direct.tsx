@@ -8,7 +8,7 @@ Please see LICENSE file in root of repository for full details.
 */
 
 import React, { MouseEventHandler, forwardRef, useMemo, useRef, useState } from 'react';
-import { useAtom } from 'jotai';
+import { useAtomValue } from 'jotai';
 import {
   Avatar,
   Box,
@@ -31,7 +31,6 @@ import { activityTsScope, factoryRoomIdByActivity } from '../../../utils/sort';
 import {
   NavButton,
   NavCategory,
-  NavCategoryHeader,
   NavEmptyCenter,
   NavEmptyLayout,
   NavItem,
@@ -40,13 +39,19 @@ import {
 import { getDirectCreatePath, getDirectRoomPath } from '../../pathUtils';
 import { useSelectedRoom } from '../../../hooks/router/useSelectedRoom';
 import { VirtualTile } from '../../../components/virtualizer';
-import { RoomNavCategoryButton, RoomNavItem, ThreadNavItems } from '../../../features/room-nav';
+import {
+  RoomNavEntry,
+  RoomNavItem,
+  RoomNavSectionHeader,
+  ThreadNavItems,
+  pushRoomNavSection,
+} from '../../../features/room-nav';
 import { makeNavCategoryId } from '../../../state/closedNavCategories';
-import { useCategoryHandler } from '../../../hooks/useCategoryHandler';
 import { useNavToActivePathMapper } from '../../../hooks/useNavToActivePathMapper';
 import { useDirectRooms } from './useDirectRooms';
 import { PageNav, PageNavContent, PageNavHeader } from '../../../components/page';
-import { useClosedNavCategoriesAtom } from '../../../state/hooks/closedNavCategories';
+import { useNavCategories } from '../../../state/hooks/closedNavCategories';
+import { archivedRoomsAtom, favouriteRoomsAtom } from '../../../state/room/taggedRooms';
 import { stopPropagation } from '../../../utils/keyboard';
 import {
   getRoomNotificationMode,
@@ -189,11 +194,16 @@ function DirectEmpty() {
 }
 
 const DEFAULT_CATEGORY_ID = makeNavCategoryId('direct', 'direct');
+const FAVOURITE_CATEGORY_ID = makeNavCategoryId('direct', 'favourite');
+// collapsed by default
+const ARCHIVED_CATEGORY_ID = makeNavCategoryId('direct', 'archived');
 export function Direct() {
   const ct = useClient();
   useNavToActivePathMapper('direct');
   const scrollRef = useRef<HTMLDivElement>(null);
   const directs = useDirectRooms();
+  const favouriteRooms = useAtomValue(favouriteRoomsAtom);
+  const archivedRooms = useAtomValue(archivedRoomsAtom);
 
   const getRoomHeroes = useRoomHeroes();
   const getRoomName = useGetRoomName(getRoomHeroes);
@@ -212,27 +222,70 @@ export function Direct() {
 
   const selectedRoomId = useSelectedRoom();
   const noRoomToDisplay = directs.length === 0;
-  const [closedCategories, setClosedCategories] = useAtom(useClosedNavCategoriesAtom());
+  const { isClosed, handleCategoryClick } = useNavCategories();
 
-  const sortedDirects = useMemo(() => {
-    if (closedCategories.has(DEFAULT_CATEGORY_ID)) {
-      return Array.from(directs)
-        .filter((roomId) => {
-          if (roomId === selectedRoomId) return true;
-          const notification = roomToNotifications.get(roomId);
-          if (!notification) return false;
-          const total = getRoomTotalNotifications(notification);
-          return total.count > 0 || unreadRooms.has(roomId);
-        })
-        .sort(factoryRoomIdByActivity(activityTsScope(ct, roomToLatestEvent)));
+  // Favourites on top, then the other chats, both by latest activity. Archived (low priority)
+  // chats go to a collapsed-by-default section at the bottom.
+  const entries = useMemo(() => {
+    const byActivity = factoryRoomIdByActivity(activityTsScope(ct, roomToLatestEvent));
+    const hasActivity = (roomId: string) =>
+      roomId === selectedRoomId ||
+      getRoomTotalNotifications(roomToNotifications.get(roomId)).count > 0 ||
+      unreadRooms.has(roomId);
+
+    const favouriteRoomIds: string[] = [];
+    const otherRoomIds: string[] = [];
+    const archivedRoomIds: string[] = [];
+    directs.forEach((roomId) => {
+      if (archivedRooms.has(roomId)) archivedRoomIds.push(roomId);
+      else if (favouriteRooms.has(roomId)) favouriteRoomIds.push(roomId);
+      else otherRoomIds.push(roomId);
+    });
+
+    const list: RoomNavEntry[] = [];
+    if (favouriteRoomIds.length > 0) {
+      pushRoomNavSection(
+        list,
+        {
+          id: FAVOURITE_CATEGORY_ID,
+          name: 'Favourites',
+          roomIds: favouriteRoomIds.sort(byActivity),
+          closed: isClosed(FAVOURITE_CATEGORY_ID),
+        },
+        hasActivity
+      );
     }
-    return Array.from(directs).sort(
-      factoryRoomIdByActivity(activityTsScope(ct, roomToLatestEvent))
-    );
+    if (otherRoomIds.length > 0 || favouriteRoomIds.length === 0) {
+      pushRoomNavSection(
+        list,
+        {
+          id: DEFAULT_CATEGORY_ID,
+          name: 'Chats',
+          roomIds: otherRoomIds.sort(byActivity),
+          closed: isClosed(DEFAULT_CATEGORY_ID),
+        },
+        hasActivity
+      );
+    }
+    if (archivedRoomIds.length > 0) {
+      pushRoomNavSection(
+        list,
+        {
+          id: ARCHIVED_CATEGORY_ID,
+          name: `Archived (${archivedRoomIds.length})`,
+          roomIds: archivedRoomIds.sort(byActivity),
+          closed: isClosed(ARCHIVED_CATEGORY_ID, true),
+        },
+        (roomId) => roomId === selectedRoomId
+      );
+    }
+    return list;
   }, [
     ct,
     directs,
-    closedCategories,
+    favouriteRooms,
+    archivedRooms,
+    isClosed,
     roomToNotifications,
     unreadRooms,
     roomToLatestEvent,
@@ -240,15 +293,12 @@ export function Direct() {
   ]);
 
   const virtualizer = useVirtualizer({
-    count: sortedDirects.length,
+    count: entries.length,
     getScrollElement: () => scrollRef.current,
+    getItemKey: (index) => entries[index].key,
     estimateSize: () => 38,
     overscan: 10,
   });
-
-  const handleCategoryClick = useCategoryHandler(setClosedCategories, (categoryId) =>
-    closedCategories.has(categoryId)
-  );
 
   return (
     <PageNav>
@@ -276,62 +326,64 @@ export function Direct() {
                 </NavButton>
               </NavItem>
             </NavCategory>
-            <NavCategory>
-              <NavCategoryHeader>
-                <RoomNavCategoryButton
-                  closed={closedCategories.has(DEFAULT_CATEGORY_ID)}
-                  data-category-id={DEFAULT_CATEGORY_ID}
-                  onClick={handleCategoryClick}
-                >
-                  Chats
-                </RoomNavCategoryButton>
-              </NavCategoryHeader>
-              <div
-                style={{
-                  position: 'relative',
-                  height: virtualizer.getTotalSize(),
-                }}
-              >
-                {virtualizer.getVirtualItems().map((vItem) => {
-                  const roomId = sortedDirects[vItem.index];
-                  const selected = selectedRoomId === roomId;
-                  const n = roomToNotifications.get(roomId);
-                  const notifications = n && getRoomTotalNotifications(n, true);
-                  const threadNotifications = n?.threads;
-                  const timeline = roomToTimeline.get(roomId);
+            <NavCategory
+              style={{
+                height: virtualizer.getTotalSize(),
+                position: 'relative',
+              }}
+            >
+              {virtualizer.getVirtualItems().map((vItem) => {
+                const entry = entries[vItem.index];
+                if (!entry) return null;
 
+                if (entry.type === 'category') {
                   return (
                     <VirtualTile
                       virtualItem={vItem}
-                      key={vItem.index}
+                      key={vItem.key}
                       ref={virtualizer.measureElement}
                     >
-                      <RoomNavItem
-                        key={roomId}
-                        roomId={roomId}
-                        roomName={getRoomName(roomId) ?? 'Unknown'}
-                        avatarUrl={getRoomAvatar(roomId)}
-                        selected={selected}
-                        showAvatar
-                        joinRule={roomToJoinRule.get(roomId)}
-                        linkPath={getDirectRoomPath(ct.roomToAlias.read.get(roomId) ?? roomId)}
-                        notificationMode={getRoomNotificationMode(notificationPreferences, roomId)}
-                        notifications={notifications}
-                        unread={unreadRooms.has(roomId)}
+                      <RoomNavSectionHeader
+                        entry={entry}
+                        first={vItem.index === 0}
+                        onClick={handleCategoryClick}
                       />
-
-                      {timeline && threadNotifications && threadNotifications.size > 0 && (
-                        <ThreadNavItems
-                          linkPath={getDirectRoomPath(ct.roomToAlias.read.get(roomId) ?? roomId)}
-                          roomSelected={selectedRoomId === roomId}
-                          timeline={timeline}
-                          threadNotifications={threadNotifications}
-                        />
-                      )}
                     </VirtualTile>
                   );
-                })}
-              </div>
+                }
+
+                const { roomId } = entry;
+                const selected = selectedRoomId === roomId;
+                const n = roomToNotifications.get(roomId);
+                const notifications = n && getRoomTotalNotifications(n, true);
+                const threadNotifications = n?.threads;
+                const timeline = roomToTimeline.get(roomId);
+
+                return (
+                  <VirtualTile virtualItem={vItem} key={vItem.key} ref={virtualizer.measureElement}>
+                    <RoomNavItem
+                      roomId={roomId}
+                      roomName={getRoomName(roomId) ?? 'Unknown'}
+                      avatarUrl={getRoomAvatar(roomId)}
+                      selected={selected}
+                      showAvatar
+                      joinRule={roomToJoinRule.get(roomId)}
+                      linkPath={getDirectRoomPath(ct.roomToAlias.read.get(roomId) ?? roomId)}
+                      notificationMode={getRoomNotificationMode(notificationPreferences, roomId)}
+                      notifications={notifications}
+                      unread={unreadRooms.has(roomId)}
+                    />
+                    {timeline && threadNotifications && threadNotifications.size > 0 && (
+                      <ThreadNavItems
+                        linkPath={getDirectRoomPath(ct.roomToAlias.read.get(roomId) ?? roomId)}
+                        roomSelected={selectedRoomId === roomId}
+                        timeline={timeline}
+                        threadNotifications={threadNotifications}
+                      />
+                    )}
+                  </VirtualTile>
+                );
+              })}
             </NavCategory>
           </Box>
         </PageNavContent>
