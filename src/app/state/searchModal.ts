@@ -9,4 +9,10 @@ Please see LICENSE file in root of repository for full details.
 
 import { atom } from 'jotai';
 
-export const searchModalAtom = atom<boolean>(false);
+export type SearchModalState = {
+  open: boolean;
+  /** Space the search is limited to (quick switcher opened from a space); undefined searches all. */
+  scopeSpaceId?: string;
+};
+
+export const searchModalAtom = atom<SearchModalState>({ open: false });

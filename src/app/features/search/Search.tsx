@@ -35,6 +35,7 @@ import React, {
   useState,
 } from 'react';
 import { isKeyHotkey } from 'is-hotkey';
+import { matchPath, useLocation } from 'react-router-dom';
 import { useAtom, useAtomValue } from 'jotai';
 import { useDirects, useOrphanSpaces, useRooms, useSpaces } from '../../state/hooks/roomList';
 import { mDirectAtom } from '../../state/mDirectList';
@@ -51,12 +52,14 @@ import { activityTsScope, factoryRoomIdByActivity } from '../../utils/sort';
 import { nameInitials } from '../../utils/common';
 import { useRoomNavigate } from '../../hooks/useRoomNavigate';
 import { useListFocusIndex } from '../../hooks/useListFocusIndex';
-import { getMxIdLocalPart, getMxIdServer } from '../../utils/matrix';
+import { getMxIdLocalPart, getMxIdServer, isRoomAlias } from '../../utils/matrix';
+import { SPACE_PATH } from '../../pages/paths';
 import { roomToParentsAtom } from '../../state/room/roomToParents';
 import { unreadRoomsAtom } from '../../state/room/roomToUnread';
 import { UnreadBadge, UnreadBadgeCenter } from '../../components/unread-badge';
 import { searchModalAtom } from '../../state/searchModal';
 import { useKeyDown } from '../../hooks/useKeyDown';
+import { useDoubleShift } from '../../hooks/useDoubleShift';
 import { useMediaAuthentication } from '../../hooks/useMediaAuthentication';
 import { KeySymbol } from '../../utils/key-symbol';
 import { isMacOS } from '../../utils/user-agent';
@@ -141,8 +144,10 @@ const SEARCH_OPTIONS: UseAsyncSearchOptions = {
 
 type SearchProps = {
   requestClose: () => void;
+  /** Limit results to the rooms and direct messages of this space (including sub-spaces). */
+  scopeSpaceId?: string;
 };
-export function Search({ requestClose }: SearchProps) {
+export function Search({ requestClose, scopeSpaceId }: SearchProps) {
   const ct = useClient();
   const useAuthentication = useMediaAuthentication();
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -157,13 +162,19 @@ export function Search({ requestClose }: SearchProps) {
   const roomToParents = useAtomValue(roomToParentsAtom);
   const orphanSpaces = useOrphanSpaces(ct, allRoomsAtom, roomToParents);
   const mDirects = useAtomValue(mDirectAtom);
-  const rooms = useRooms(ct, allRoomsAtom, mDirects);
-  const spaces = useSpaces(ct, allRoomsAtom);
-  const directs = useDirects(ct, allRoomsAtom, mDirects);
+  const allRooms = useRooms(ct, allRoomsAtom, mDirects);
+  const allSpaces = useSpaces(ct, allRoomsAtom);
+  const allDirects = useDirects(ct, allRoomsAtom, mDirects);
   const directRoomToUser = useObservableValue(ct.directRoomToUser);
   const roomToPowerLevels = useRoomsPowerLevels(ct.rooms.join.read);
 
   const roomToJoinRule = useObservableValue(ct.roomToJoinRule);
+
+  const [rooms, spaces, directs] = useMemo(() => {
+    if (!scopeSpaceId) return [allRooms, allSpaces, allDirects];
+    const inScope = (roomId: string) => getAllParents(roomToParents, roomId).has(scopeSpaceId);
+    return [allRooms.filter(inScope), allSpaces.filter(inScope), allDirects.filter(inScope)];
+  }, [scopeSpaceId, roomToParents, allRooms, allSpaces, allDirects]);
 
   const topActiveRooms = useTopActiveRooms(searchRoomType, rooms, directs, spaces);
   const targetRooms = useSearchTargetRooms(searchRoomType, rooms, directs, spaces);
@@ -171,6 +182,7 @@ export function Search({ requestClose }: SearchProps) {
   const getRoomHeroes = useRoomHeroes();
   const getRoomName = useGetRoomName(getRoomHeroes);
   const getRoomAvatar = useGetRoomAvatar(getRoomHeroes);
+  const scopeName = scopeSpaceId ? getRoomName(scopeSpaceId) : undefined;
 
   const getTargetStr: SearchItemStrGetter<string> = useCallback(
     (roomId: string) => {
@@ -284,7 +296,7 @@ export function Search({ requestClose }: SearchProps) {
                 variant="Background"
                 radii="400"
                 outlined
-                placeholder="Search"
+                placeholder={scopeName ? `Search in ${scopeName}` : 'Search'}
                 before={<Icon size="200" src={Icons.Search} />}
                 onChange={handleInputChange}
                 onKeyDown={handleInputKeyDown}
@@ -364,12 +376,12 @@ export function Search({ requestClose }: SearchProps) {
                           radii="400"
                           after={
                             <Box gap="100">
-                              {dmUserServer && (
+                              {dmUserServer && !perfectOrphanParent && (
                                 <Text size="T200" priority="300" truncate>
                                   <b>{dmUserServer}</b>
                                 </Text>
                               )}
-                              {!dm && perfectOrphanParent && (
+                              {perfectOrphanParent && (
                                 <Text size="T200" priority="300" truncate>
                                   <b>{getRoomName(perfectOrphanParent) ?? perfectOrphanParent}</b>
                                 </Text>
@@ -445,7 +457,8 @@ export function Search({ requestClose }: SearchProps) {
             <Box shrink="No" justifyContent="Center" style={{ padding: config.space.S200 }}>
               <Text size="T200" priority="300">
                 Type <b>#</b> for rooms, <b>@</b> for DMs and <b>*</b> for spaces. Hotkey:{' '}
-                <b>{isMacOS() ? KeySymbol.Command : 'Ctrl'} + k</b>
+                <b>{isMacOS() ? KeySymbol.Command : 'Ctrl'} + k</b>, <b>Shift Shift</b> for the
+                current space
               </Text>
             </Box>
           </Modal>
@@ -455,8 +468,41 @@ export function Search({ requestClose }: SearchProps) {
   );
 }
 
+/** Joined space currently open in the URL (/:spaceIdOrAlias/...), if any. */
+const useOpenSpaceId = (): string | undefined => {
+  const ct = useClient();
+  const { pathname } = useLocation();
+  const roomToAlias = useObservableValue(ct.roomToAlias);
+  const spaceRooms = useObservableValue(ct.spaceRooms);
+  const spaceIdOrAlias = matchPath({ path: SPACE_PATH, end: false }, pathname)?.params
+    .spaceIdOrAlias;
+  if (!spaceIdOrAlias) return undefined;
+  const roomId = isRoomAlias(spaceIdOrAlias)
+    ? ct.rooms.join.read.find((rId) => roomToAlias.get(rId) === spaceIdOrAlias)
+    : spaceIdOrAlias;
+  return roomId && spaceRooms.has(roomId) && ct.rooms.join.read.includes(roomId)
+    ? roomId
+    : undefined;
+};
+
 export function SearchModalRenderer() {
-  const [opened, setOpen] = useAtom(searchModalAtom);
+  const [{ open, scopeSpaceId }, setModal] = useAtom(searchModalAtom);
+  const openSpaceId = useOpenSpaceId();
+
+  const toggle = useCallback(
+    (scope: string | undefined) => {
+      if (open) {
+        setModal({ open: false });
+        return;
+      }
+      const portalContainer = document.getElementById('portalContainer');
+      if (portalContainer && portalContainer.children.length > 0) {
+        return;
+      }
+      setModal({ open: true, scopeSpaceId: scope });
+    },
+    [open, setModal]
+  );
 
   useKeyDown(
     window,
@@ -464,21 +510,17 @@ export function SearchModalRenderer() {
       (event) => {
         if (isKeyHotkey('mod+k', event)) {
           event.preventDefault();
-          if (opened) {
-            setOpen(false);
-            return;
-          }
-
-          const portalContainer = document.getElementById('portalContainer');
-          if (portalContainer && portalContainer.children.length > 0) {
-            return;
-          }
-          setOpen(true);
+          toggle(undefined);
         }
       },
-      [opened, setOpen]
+      [toggle]
     )
   );
 
-  return opened ? <Search requestClose={() => setOpen(false)} /> : null;
+  // Shift pressed twice on its own: search the open space (everything outside spaces).
+  useDoubleShift(() => toggle(openSpaceId));
+
+  return open ? (
+    <Search scopeSpaceId={scopeSpaceId} requestClose={() => setModal({ open: false })} />
+  ) : null;
 }
