@@ -27,9 +27,17 @@ export type SyncCallback = (
   progressCallback?: ProgressCallback
 ) => Promise<void>;
 
+const SYNC_TIMEOUT_MS = 30000;
+/**
+ * The server answers a long-poll after at most SYNC_TIMEOUT_MS. When the network drops without
+ * closing the connection (e.g. a flaky hotspot), no answer and no error ever arrive, so the
+ * request is aborted once this much more time has passed without response headers.
+ */
+const SYNC_STALL_GRACE_MS = 15000;
+
 export const createSync = (request: MatrixRequest): [ObservableValue<SyncValue>, SyncCallback] => {
-  const abortController = new AbortController();
-  const abortSignal = abortController.signal;
+  let disposed = false;
+  let inflight: AbortController | undefined;
 
   const initialSyncFilter = JSON.stringify(getInitialSyncFilter());
   const syncFilter = JSON.stringify(getSyncFilter());
@@ -37,31 +45,52 @@ export const createSync = (request: MatrixRequest): [ObservableValue<SyncValue>,
   const publisherKey = Math.random().toString();
   const syncObservable = new ObservableValue<SyncValue>(undefined, publisherKey);
 
+  /**
+   * Starts a sync request. A request still in flight is aborted and its outcome dropped, so a
+   * reconnect does not wait for a request stuck on a dead connection.
+   */
   const sync: SyncCallback = async (since, progressCallback) => {
+    if (disposed) return;
+    inflight?.abort();
+    const controller = new AbortController();
+    inflight = controller;
+    const isCurrent = () => !disposed && inflight === controller;
+
     if (syncObservable.read !== undefined) {
       syncObservable.publish(publisherKey, undefined);
     }
+
+    // The initial sync may legitimately take minutes before the server answers.
+    const stallTimer = since
+      ? setTimeout(() => {
+          controller.abort(
+            new DOMException('Sync request stalled, connection lost', 'TimeoutError')
+          );
+        }, SYNC_TIMEOUT_MS + SYNC_STALL_GRACE_MS)
+      : undefined;
 
     const responsePromise = request(
       getSync({
         searchParams: {
           filter: since ? syncFilter : initialSyncFilter,
           full_state: false,
-          timeout: 30000,
+          timeout: SYNC_TIMEOUT_MS,
           since,
         },
       }),
-      abortSignal
+      controller.signal
     );
 
     let response: Response;
     try {
       response = await responsePromise;
     } catch (err: any) {
-      if (!abortSignal.aborted) {
+      if (isCurrent()) {
         syncObservable.publish(publisherKey, [err, undefined]);
       }
       return;
+    } finally {
+      clearTimeout(stallTimer);
     }
 
     if (progressCallback) {
@@ -72,9 +101,14 @@ export const createSync = (request: MatrixRequest): [ObservableValue<SyncValue>,
     try {
       result = await parseMatrixResp<GetSyncOK>(response);
     } catch (err: any) {
-      syncObservable.publish(publisherKey, [err, undefined]);
+      if (isCurrent()) {
+        syncObservable.publish(publisherKey, [err, undefined]);
+      }
       return;
     }
+
+    if (!isCurrent()) return;
+    inflight = undefined;
 
     const [matrixError, data] = result;
 
@@ -87,7 +121,8 @@ export const createSync = (request: MatrixRequest): [ObservableValue<SyncValue>,
   };
 
   syncObservable.onDispose(publisherKey, () => {
-    abortController.abort();
+    disposed = true;
+    inflight?.abort();
   });
 
   return [syncObservable, sync];
@@ -109,6 +144,8 @@ export type SyncController = {
   initialSync: InitialSyncObservable;
   start: () => void;
   recover: (afterMs?: number) => void;
+  /** Restart the sync now, dropping a request that may be stuck on a lost connection. */
+  reconnect: () => void;
   dispose: () => void;
 };
 
@@ -160,6 +197,10 @@ export const createSyncController = (
         console.warn('Failed to recover. Sync does not have any error.');
         return;
       }
+      doSync();
+    },
+    reconnect: () => {
+      if (!started) return;
       doSync();
     },
     dispose: () => {

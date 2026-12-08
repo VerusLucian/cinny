@@ -84,7 +84,10 @@ export function SyncStatus() {
 
   const handleRecover = useCallback(() => ct.sync.controller.recover(), [ct]);
 
-  useNetworkOnlineCallback(handleRecover);
+  // Back online: requests started on the previous network may never settle, so restart the sync.
+  const handleOnline = useCallback(() => ct.sync.controller.reconnect(), [ct]);
+
+  useNetworkOnlineCallback(handleOnline);
 
   if (connecting) {
     return (
