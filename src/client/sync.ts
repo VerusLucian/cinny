@@ -144,7 +144,10 @@ export type SyncController = {
   initialSync: InitialSyncObservable;
   start: () => void;
   recover: (afterMs?: number) => void;
-  /** Restart the sync now, dropping a request that may be stuck on a lost connection. */
+  /**
+   * Restart the sync now, dropping a request that may be stuck on a lost connection. Does nothing
+   * while a response is being written: the next sync starts with its token once that is done.
+   */
   reconnect: () => void;
   dispose: () => void;
 };
@@ -201,6 +204,9 @@ export const createSyncController = (
     },
     reconnect: () => {
       if (!started) return;
+      const syncValue = syncObservable.read;
+      // A result is being written; restarting now would refetch it with the old token.
+      if (syncValue && !syncValue[0]) return;
       doSync();
     },
     dispose: () => {
