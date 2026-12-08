@@ -33,8 +33,16 @@ export type SyncResponseManagerCallbacks = {
   onToDeviceEvents: (toDeviceEvents: ProcessedToDeviceEvent[]) => void;
 };
 
+/**
+ * After a response is processed the next sync request should start at once. If none has started
+ * this long after, the loop has stopped (e.g. processing failed) and is restarted.
+ */
+const STALLED_SYNC_RESTART_MS = 60000;
+
 export class SyncResponseManager implements Disposable {
   private firstSync = true;
+
+  private stalledSyncTimer: ReturnType<typeof setTimeout> | undefined;
 
   private readonly ct: ClientContext;
 
@@ -70,14 +78,35 @@ export class SyncResponseManager implements Disposable {
   };
 
   private async handleSync(syncValue: SyncValue) {
+    // A new request started or failed: the loop is alive, or SyncStatus recovers it.
+    clearTimeout(this.stalledSyncTimer);
+
     const [, response] = syncValue ?? [];
     if (!response) return;
 
-    // TODO: make it error safe or we can miss saving since token.
-    // resulting in staled sync loop
-    await this.beforeWrite(response);
-    await writeSync(this.ct, response);
-    await this.afterWrite(response.next_batch);
+    try {
+      await this.beforeWrite(response);
+      await writeSync(this.ct, response);
+      await this.afterWrite(response.next_batch);
+    } catch (err) {
+      console.error('Failed to process sync response', err);
+    } finally {
+      // Unchanged value: no next request has started yet.
+      if (this.ct.sync.observable.read === syncValue) {
+        this.stalledSyncTimer = setTimeout(
+          () => this.restartStalledSync(syncValue),
+          STALLED_SYNC_RESTART_MS
+        );
+      }
+    }
+  }
+
+  private restartStalledSync(processedValue: SyncValue) {
+    if (this.ct.sync.observable.read !== processedValue) return;
+    const token = this.syncTokenObservable.read;
+    if (token === undefined) return;
+    console.warn('Sync stopped after a response, restarting it.');
+    this.callbacks.onSyncToken(token);
   }
 
   private async beforeWrite(data: GetSyncOK) {
@@ -164,6 +193,7 @@ export class SyncResponseManager implements Disposable {
   }
 
   dispose(): void {
+    clearTimeout(this.stalledSyncTimer);
     this.disposer.run();
   }
 }
