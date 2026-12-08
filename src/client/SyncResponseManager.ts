@@ -123,6 +123,13 @@ export class SyncResponseManager implements Disposable {
       if (err) console.error(err);
       this.firstSync = false;
       this.callbacks.onSyncToken(nextBatch);
+      return;
+    }
+
+    // The token observable publishes only changes. A long-poll that times out with nothing new
+    // can return the token it was given; without this the sync loop would stop for good.
+    if (nextBatch === currentSyncToken) {
+      this.callbacks.onSyncToken(nextBatch);
     }
   }
 
