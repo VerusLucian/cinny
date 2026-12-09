@@ -209,7 +209,8 @@ export function RoomTimeline({ eventId, roomInputRef, editor, timeline }: RoomTi
 
   const markAsRead = useMarkAsRead(roomId);
 
-  const { observeNewDivider, newDividerVisible } = useNewDividerVisiblity(getScrollElement);
+  const { observeNewDivider, newDividerVisible, newDividerMountedRef } =
+    useNewDividerVisiblity(getScrollElement);
   const lastDividerVisibleTs = useRef<number>();
   if (newDividerVisible) {
     lastDividerVisibleTs.current = markerTs;
@@ -219,6 +220,8 @@ export function RoomTimeline({ eventId, roomInputRef, editor, timeline }: RoomTi
     atBottomObservable,
     markerTsRef,
     lastDividerVisibleTs,
+    newDividerMountedRef,
+    newDividerVisible,
     markAsRead
   );
 

@@ -227,7 +227,8 @@ export function TimelineView({ timeline, threadInputRef, editor, eventId }: Time
 
   const markAsRead = useMarkAsRead(roomId, timeline.threadId);
 
-  const { observeNewDivider, newDividerVisible } = useNewDividerVisiblity(getScrollElement);
+  const { observeNewDivider, newDividerVisible, newDividerMountedRef } =
+    useNewDividerVisiblity(getScrollElement);
   const lastDividerVisibleTs = useRef<number>();
   if (newDividerVisible) {
     lastDividerVisibleTs.current = markerTs;
@@ -237,6 +238,8 @@ export function TimelineView({ timeline, threadInputRef, editor, eventId }: Time
     atBottomObservable,
     markerTsRef,
     lastDividerVisibleTs,
+    newDividerMountedRef,
+    newDividerVisible,
     markAsRead
   );
 

@@ -410,8 +410,13 @@ export const useNewDividerVisiblity = (getScrollElement: () => HTMLElement | nul
     )
   );
 
+  // Whether the "new messages" divider is rendered at all. It is not when the loaded timeline
+  // starts after the read receipt, or when the divider is outside the virtualized range.
+  const newDividerMountedRef = useRef(false);
+
   const observeNewDivider = useCallback(
     (element: HTMLElement | null) => {
+      newDividerMountedRef.current = !!element;
       setNewDividerVisibility(false);
       observer?.disconnect();
       if (element) {
@@ -424,13 +429,20 @@ export const useNewDividerVisiblity = (getScrollElement: () => HTMLElement | nul
   return {
     observeNewDivider,
     newDividerVisible,
+    newDividerMountedRef,
   };
 };
 
+/**
+ * Marks the timeline read while it is at the bottom, unless a rendered "new messages" divider
+ * has not been in view yet.
+ */
 export const useAutoMarkAsRead = (
   atBottomObservable: ObservableValue<boolean>,
   markerTsRef: RefObject<number | undefined>,
   lastDividerVisibleTs: RefObject<number | undefined>,
+  newDividerMountedRef: RefObject<boolean>,
+  newDividerVisible: boolean,
   markAsRead: () => void
 ) => {
   const alive = useAlive();
@@ -438,10 +450,23 @@ export const useAutoMarkAsRead = (
   const autoMarkAsRead = useCallback(() => {
     if (!alive()) return;
     if (!atBottomObservable.read) return;
-    if (markerTsRef.current === lastDividerVisibleTs.current) {
-      markAsRead();
-    }
-  }, [atBottomObservable, markerTsRef, lastDividerVisibleTs, markAsRead, alive]);
+    const dividerUnseen =
+      newDividerMountedRef.current && markerTsRef.current !== lastDividerVisibleTs.current;
+    if (dividerUnseen) return;
+    markAsRead();
+  }, [
+    atBottomObservable,
+    markerTsRef,
+    lastDividerVisibleTs,
+    newDividerMountedRef,
+    markAsRead,
+    alive,
+  ]);
+
+  // The divider can come into view after the at-bottom check already ran.
+  useEffect(() => {
+    if (newDividerVisible) autoMarkAsRead();
+  }, [newDividerVisible, autoMarkAsRead]);
 
   return autoMarkAsRead;
 };
